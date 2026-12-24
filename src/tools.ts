@@ -1,6 +1,6 @@
 // The only things the model can do: list, read and search the head commit,
 // and report a finding. No shell, no network, no writing.
-import type Anthropic from "@anthropic-ai/sdk";
+import type { Tool } from "./chat/chat.ts";
 import type { Finding } from "./findings.ts";
 import { glob, matchAny } from "./glob.ts";
 import type { Snapshot } from "./snapshot.ts";
@@ -9,11 +9,11 @@ const MOST_CHARACTERS = 40_000;
 const MOST_LINES = 600;
 const MOST_MATCHES = 100;
 
-export const TOOLS: Anthropic.Beta.BetaTool[] = [
+export const TOOLS: Tool[] = [
   {
     name: "list_files",
     description: "Lists the repository's files at the pull request's head, optionally those matching a path pattern such as `src/**/*.go` or a folder.",
-    input_schema: {
+    parameters: {
       type: "object",
       properties: { pattern: { type: "string" } },
       additionalProperties: false,
@@ -22,7 +22,7 @@ export const TOOLS: Anthropic.Beta.BetaTool[] = [
   {
     name: "read_file",
     description: `Reads a file at the pull request's head, with line numbers, at most ${MOST_LINES} lines from \`offset\`.`,
-    input_schema: {
+    parameters: {
       type: "object",
       properties: { path: { type: "string" }, offset: { type: "integer" }, limit: { type: "integer" } },
       required: ["path"],
@@ -32,7 +32,7 @@ export const TOOLS: Anthropic.Beta.BetaTool[] = [
   {
     name: "search",
     description: "Finds lines containing a text, exactly and case-sensitively (not a regular expression), optionally only in files matching a pattern.",
-    input_schema: {
+    parameters: {
       type: "object",
       properties: { text: { type: "string" }, pattern: { type: "string" } },
       required: ["text"],
@@ -43,8 +43,7 @@ export const TOOLS: Anthropic.Beta.BetaTool[] = [
     name: "report_finding",
     description:
       "Reports one defect. Call it as soon as you are sure of one: what is reported is kept even if the review is cut short. `line` is the line in the new file. `suggestion` is the exact new text for the lines from `start_line` (or `line`) to `line`, only when that replacement alone fixes it.",
-    strict: true,
-    input_schema: {
+    parameters: {
       type: "object",
       properties: {
         severity: { type: "string", enum: ["must_fix", "minor"] },
@@ -60,6 +59,13 @@ export const TOOLS: Anthropic.Beta.BetaTool[] = [
     },
   },
 ];
+
+// For models that must say they are done (see review.ts).
+export const FINISH: Tool = {
+  name: "finish_review",
+  description: "Ends the review. Call it once, after every finding is reported, or at once if there is none.",
+  parameters: { type: "object", properties: {}, additionalProperties: false },
+};
 
 export interface Scope {
   paths: string[];

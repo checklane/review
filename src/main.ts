@@ -1,13 +1,15 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
-import Anthropic from "@anthropic-ai/sdk";
-import { fail, input, log, mask, notice, saveState, summary, type Env } from "./actions.ts";
+import { fail, input, log, mask, notice, saveState, summary, warning, type Env } from "./actions.ts";
 import type { Finding } from "./findings.ts";
 import { GitHub, GitHubError, type ChangedFile, type PullRequest } from "./github.ts";
-import { OptionsError, readOptions, type Options } from "./options.ts";
+import { PRICES_READ } from "./models.ts";
+import { describe, NotSupported } from "./openrouter.ts";
+import { effortFor, hasKey, OptionsError, readOptions, type Options } from "./options.ts";
 import { postLineComments } from "./post-review.ts";
 import { prompt } from "./prompt.ts";
+import { PROVIDERS } from "./providers.ts";
 import { couldNot, PROMOTION, readMark, report, reviewing, type Mark } from "./render.ts";
 import { review } from "./review.ts";
 import { snapshot } from "./snapshot.ts";
@@ -23,8 +25,8 @@ function skip(pull: PullRequest, env: Env): string | undefined {
     return "Skipped: pull requests from forks are not reviewed, as GitHub gives their runs no secrets.";
   }
   if (pull.draft) return "Skipped: a draft. It is reviewed when marked ready for review.";
-  if (env.GITHUB_ACTOR === "dependabot[bot]" && !input(env, "anthropic-api-key")) {
-    return "Skipped: Dependabot runs get no Actions secrets. Add ANTHROPIC_API_KEY to Dependabot secrets to review these.";
+  if (env.GITHUB_ACTOR === "dependabot[bot]" && !hasKey(env)) {
+    return "Skipped: Dependabot runs get no Actions secrets. Add your API key to Dependabot secrets to review these.";
   }
 
   return undefined;
@@ -51,7 +53,7 @@ export async function main(env: Env): Promise<void> {
   const started = Date.now();
   const token = input(env, "github-token");
   mask(token);
-  mask(input(env, "anthropic-api-key"));
+  for (const provider of Object.values(PROVIDERS)) mask(input(env, provider.keyInput));
 
   const refused = refusal(env.GITHUB_EVENT_NAME ?? "");
   if (refused) return fail(refused);
@@ -67,8 +69,10 @@ export async function main(env: Env): Promise<void> {
   let options: Options;
   try {
     options = readOptions(env);
+    if (options.model.provider === "openrouter") options.model = await describe(options.model);
+    options.effort = effortFor(options.model, options.asked);
   } catch (error) {
-    if (error instanceof OptionsError) return fail(error.message);
+    if (error instanceof OptionsError || error instanceof NotSupported) return fail(error.message);
     throw error;
   }
   if (!token) return fail("`github-token` is empty.");
@@ -127,11 +131,19 @@ export async function main(env: Env): Promise<void> {
     state.leftOut = leftOut;
     keep();
 
-    log(`Reviewing ${files.length} files with ${options.model.id}, at most $${options.maxCost.toFixed(2)}.`);
+    log(`Reviewing ${files.length} files with ${options.model.id} at ${PROVIDERS[options.model.provider].name}.`);
+    if (options.model.known) {
+      log(`Stops before spending $${options.maxCost.toFixed(2)}, by list prices read on ${PRICES_READ}.`);
+    } else if (options.model.provider === "xai" || options.model.provider === "openrouter") {
+      warning(`No price is known for ${options.model.id}. max-cost applies to what ${PROVIDERS[options.model.provider].name} reports, so it stops only after the call that passes it.`);
+    } else {
+      warning(`No price is known for ${options.model.id}, so max-cost does not apply. The review is held to 400,000 input and 30,000 output tokens instead.`);
+    }
     const result = await review({
-      // The key goes to Anthropic's own address and nowhere else, whatever the
-      // workflow's environment says.
-      client: new Anthropic({ apiKey: options.apiKey, authToken: null, baseURL: "https://api.anthropic.com" }),
+      // The key goes to its provider's own address and nowhere else, whatever
+      // the workflow's environment says.
+      apiKey: options.apiKey,
+      baseURL: options.baseURL,
       model: options.model,
       effort: options.effort,
       maxCost: options.maxCost,
@@ -169,7 +181,8 @@ export async function main(env: Env): Promise<void> {
     log(`${findings.length} findings.`);
     if (!outcome.finished && !outcome.cut) fail(`The review did not finish: ${outcome.reason}.`);
   } catch (error) {
-    const reason = error instanceof Error ? error.message : String(error);
+    const said = error instanceof Error ? error.message : String(error);
+    const reason = options.apiKey ? said.split(options.apiKey).join("***") : said;
     fail(`Couldn't review: ${reason}`);
     // What was found before the failure still stands, so the post step writes it.
     if (findings.length === 0) {

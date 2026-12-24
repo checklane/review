@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { Readable } from "node:stream";
 import { hunks } from "../src/diff.ts";
 import { matchAny } from "../src/glob.ts";
-import { cost, modelNamed } from "../src/models.ts";
+import { cost, modelNamed, modelOf } from "../src/models.ts";
 import { snapshot, unpack } from "../src/snapshot.ts";
 import type { GitHub } from "../src/github.ts";
 import { tarball } from "./fake.ts";
@@ -23,15 +23,31 @@ test("only lines the diff shows take a comment", () => {
   assert.deepEqual(found.map((lines) => [...lines]), [[1, 2], [10, 11]]);
 });
 
-test("models and prices", () => {
-  assert.equal(modelNamed("opus-5.5")!.id, "claude-opus-5-5");
-  assert.equal(modelNamed("claude-sonnet-5-6")!.id, "claude-sonnet-5-6");
-  assert.equal(modelNamed("gpt-6.2-sol"), undefined);
-  assert.equal(modelNamed("opus-9")!.known, undefined);
+test("a model's name says whose it is, as in review.yml", () => {
+  const named = (name: string) => {
+    const model = modelNamed(name);
+    return model && [model.provider, model.id];
+  };
+  assert.deepEqual(named("opus-5.5"), ["anthropic", "claude-opus-5-5"]);
+  assert.deepEqual(named("claude-sonnet-5-6"), ["anthropic", "claude-sonnet-5-6"]);
+  assert.deepEqual(named("gpt-6.2-sol"), ["openai", "gpt-6.2-sol"]);
+  assert.deepEqual(named("gemini-4-neon"), ["google", "gemini-4-neon"]);
+  assert.deepEqual(named("grok-4"), ["xai", "grok-4"]);
+  assert.deepEqual(named("devstral-medium-latest"), ["mistral", "devstral-medium-latest"]);
+  assert.deepEqual(named("deepseek-chat"), ["deepseek", "deepseek-chat"]);
+  assert.deepEqual(named("anthropic/claude-opus-5.5"), ["openrouter", "anthropic/claude-opus-5.5"]);
+  assert.equal(named("llama"), undefined);
+});
+
+test("prices", () => {
   const million = { input_tokens: 1_000_000, output_tokens: 1_000_000 };
-  assert.equal(cost("claude-sonnet-5-6", million), 12);
-  assert.equal(cost("claude-haiku-5-5", { input_tokens: 100_000 }), 0.01);
-  assert.equal(cost("claude-haiku-5-5", { input_tokens: 200_000 }), 0.1);
+  assert.equal(cost(modelNamed("sonnet-5.6")!, million), 2 + 10);
+  assert.equal(cost(modelNamed("haiku-5.5")!, { input_tokens: 100_000 }), 0.01);
+  assert.equal(cost(modelNamed("haiku-5.5")!, { input_tokens: 200_000 }), 0.1);
+  assert.equal(cost(modelNamed("gpt-6.2-sol")!, { input_tokens: 300_000 }), 1.2);
+  assert.equal(cost(modelNamed("opus-9")!, million), undefined);
+  // An endpoint's model never takes a provider's price for having its name.
+  assert.equal(cost(modelOf("endpoint", "gpt-6.2-sol"), million), undefined);
 });
 
 test("the tarball is read without links, binaries or large files", async () => {

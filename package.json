@@ -13,6 +13,7 @@
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.25.0",
+    "openai": "^7.82.1",
     "tar-stream": "^3.3.0"
   },
   "devDependencies": {

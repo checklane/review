@@ -2,7 +2,8 @@
 // against them.
 import { spawn } from "node:child_process";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
-import { createServer } from "node:http";
+import { createServer, type IncomingHttpHeaders, type ServerResponse } from "node:http";
+import { providers } from "./providers.ts";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -43,6 +44,10 @@ export interface World {
   base: Record<string, string>;
   tree: Record<string, Entry>;
   turns: Turn[];
+  // For OpenRouter's list, and for what a provider says a call cost.
+  listed?: unknown[];
+  cost?: number;
+  keepsQuiet?: boolean;
 }
 
 export interface Seen {
@@ -54,6 +59,7 @@ export interface Seen {
 
 export async function serve(world: World) {
   const seen: Seen = { comments: [], reviews: [], model: [], github: [] };
+  const others = providers(world, seen);
   const archive = await tarball(world.tree);
   const pull = () => ({
     number: 7,
@@ -73,6 +79,9 @@ export async function serve(world: World) {
       response.writeHead(status, { "content-type": "application/json" });
       response.end(JSON.stringify(value));
     };
+
+    const host = request.headers["x-host"] as string | undefined;
+    if (host) return others(host, url.pathname, request.headers, body, response);
 
     if (url.pathname.startsWith("/v1/")) {
       if (url.pathname === "/v1/messages/count_tokens") return json({ input_tokens: 1000 });
@@ -164,7 +173,16 @@ export function job(world: World, url: string, inputs: Record<string, string> = 
   // Sends the SDK's calls to the fake, as nothing in the action may.
   writeFileSync(
     file("redirect.mjs"),
-    `const real = fetch; globalThis.fetch = (input, init) => real(String(input.url ?? input).replace("https://api.anthropic.com", ${JSON.stringify(url)}), init);`,
+    // Anthropic keeps its own paths; the rest say which host they meant.
+    `const real = fetch;
+const fake = ${JSON.stringify(url)};
+globalThis.fetch = (input, init = {}) => {
+  const asked = new URL(String(input.url ?? input));
+  if (asked.host === new URL(fake).host) return real(input, init);
+  const headers = new Headers(init.headers);
+  if (asked.host !== "api.anthropic.com") headers.set("x-host", asked.host);
+  return real(fake + asked.pathname + asked.search, { ...init, headers });
+};`,
   );
   const env: Record<string, string> = {
     PATH: process.env.PATH!,
@@ -180,6 +198,8 @@ export function job(world: World, url: string, inputs: Record<string, string> = 
     "INPUT_GITHUB-TOKEN": "ghs_token",
     "INPUT_ANTHROPIC-API-KEY": "sk-test",
   };
+  // A test of another provider sets its own key only.
+  if (Object.keys(inputs).some((name) => name.endsWith("-api-key") || name === "endpoint-url")) delete env["INPUT_ANTHROPIC-API-KEY"];
   for (const [name, value] of Object.entries(inputs)) env[`INPUT_${name.toUpperCase()}`] = value;
 
   const saved = () => {

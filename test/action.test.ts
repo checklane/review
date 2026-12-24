@@ -143,7 +143,7 @@ test("other events are refused", async (context) => {
 test("a missing key and bad options fail with what to do", async (context) => {
   for (const [inputs, said] of [
     [{ "anthropic-api-key": "" }, /ANTHROPIC_API_KEY/],
-    [{ model: "gpt-6.2-sol" }, /takes a Claude model/],
+    [{ model: "gpt-6.2-sol" }, /is OpenAI's, so it needs `openai-api-key/],
     [{ effort: "max" }, /low, medium or high/],
     [{ "max-cost": "$2" }, /without the \$/],
     [{ paths: "[api/**]" }, /one pattern per line/],

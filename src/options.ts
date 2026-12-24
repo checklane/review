@@ -1,12 +1,15 @@
 import { input, type Env } from "./actions.ts";
-import { modelNamed, type Model } from "./models.ts";
-
-export type Effort = "low" | "medium" | "high";
+import { modelNamed, modelOf, type Effort, type Model } from "./models.ts";
+import { PROVIDERS, type Provider } from "./providers.ts";
 
 export interface Options {
   apiKey: string;
+  baseURL: string;
   model: Model;
-  effort: Effort;
+  // What to send, or nothing for a model that takes none.
+  effort: Effort | undefined;
+  // What `effort` was given, before knowing what the model takes.
+  asked: Effort | undefined;
   paths: string[];
   ignore: string[];
   instructions: string;
@@ -47,23 +50,93 @@ function patterns(env: Env, name: string): string[] {
   return values;
 }
 
-export function readOptions(env: Env): Options {
-  const apiKey = input(env, "anthropic-api-key");
-  if (!apiKey) {
+const KEY_INPUTS = Object.values(PROVIDERS).map((provider) => provider.keyInput);
+
+export function hasKey(env: Env): boolean {
+  return KEY_INPUTS.some((name) => input(env, name)) || input(env, "endpoint-url") !== "";
+}
+
+const secret = (provider: Provider) =>
+  `\`${provider.keyInput}: \${{ secrets.${provider.id.toUpperCase()}_API_KEY }}\``;
+
+function ownEndpoint(env: Env): { apiKey: string; baseURL: string; model: Model } {
+  const address = input(env, "endpoint-url");
+  const apiKey = input(env, "endpoint-api-key");
+  let url: URL;
+  try {
+    url = new URL(address);
+  } catch {
+    throw new OptionsError("`endpoint-url` takes your endpoint's address, as `https://llm.example.com/v1`.");
+  }
+  const local = url.hostname === "localhost" || url.hostname === "127.0.0.1" || url.hostname === "[::1]";
+  if (url.protocol !== "https:" && !(url.protocol === "http:" && (local || !apiKey))) {
+    throw new OptionsError("`endpoint-url` must start with https:// for a key to be sent to it.");
+  }
+  const model = input(env, "model");
+  if (!model) throw new OptionsError("With `endpoint-url`, set `model` to the name your endpoint knows it by.");
+  const others = KEY_INPUTS.filter((name) => name !== "endpoint-api-key" && input(env, name));
+  if (others.length > 0) {
     throw new OptionsError(
-      "No API key. Add your Anthropic key as a repository secret named ANTHROPIC_API_KEY, and pass it to this step: `anthropic-api-key: ${{ secrets.ANTHROPIC_API_KEY }}`.",
+      `\`endpoint-url\` sends the review to your endpoint, so remove ${others.map((name) => `\`${name}\``).join(", ")}.`,
     );
   }
 
-  const written = input(env, "model") || "sonnet-5.6";
-  const model = modelNamed(written);
-  if (!model) {
-    throw new OptionsError(`\`model\` takes a Claude model, as \`opus-5.5\` or \`claude-opus-5-5\`. It is "${written}".`);
+  return { apiKey, baseURL: address.replace(/\/+$/, ""), model: modelOf("endpoint", model) };
+}
+
+function hosted(env: Env): { apiKey: string; baseURL: string; model: Model } {
+  if (input(env, "endpoint-api-key")) throw new OptionsError("`endpoint-api-key` needs `endpoint-url`.");
+  const keyed = Object.values(PROVIDERS).filter((provider) => provider.id !== "endpoint" && input(env, provider.keyInput));
+  if (keyed.length === 0) {
+    throw new OptionsError(
+      `No API key. Add your provider's key as a repository secret and pass it to this step, as ${secret(PROVIDERS.anthropic)}. Also: ${KEY_INPUTS.slice(1, -1).join(", ")}, or endpoint-url.`,
+    );
   }
 
-  const effort = input(env, "effort") || "medium";
-  if (effort !== "low" && effort !== "medium" && effort !== "high") {
-    throw new OptionsError(`\`effort\` takes low, medium or high. It is "${effort}".`);
+  let written = input(env, "model");
+  if (!written) {
+    if (keyed.length > 1) {
+      throw new OptionsError(
+        `Several keys are set (${keyed.map((provider) => provider.keyInput).join(", ")}), so set \`model\` to say which one reviews.`,
+      );
+    }
+    written = keyed[0]!.defaultModel;
+  }
+  const model = modelNamed(written);
+  if (!model) {
+    throw new OptionsError(
+      `\`model\` is no model this action knows the maker of: "${written}". Write it as opus-5.5, gpt-6.2-sol, gemini-4-neon, grok-4.7, mistral-large-4, deepseek-flash, or maker/model for OpenRouter. For your own endpoint, set \`endpoint-url\`.`,
+    );
+  }
+  const provider = PROVIDERS[model.provider];
+  const apiKey = input(env, provider.keyInput);
+  if (!apiKey) throw new OptionsError(`\`${written}\` is ${provider.name}'s, so it needs ${secret(provider)}.`);
+
+  return { apiKey, baseURL: provider.baseURL, model };
+}
+
+// The `effort` to send. A model that does not take what was asked for is an
+// error, not a setting quietly dropped.
+export function effortFor(model: Model, asked: Effort | undefined): Effort | undefined {
+  if (model.known?.noTools) throw new OptionsError(`${model.id} cannot call tools, so it cannot review. Pick another \`model\`.`);
+  // An unknown model gets only what you asked for, and answers for itself.
+  if (!model.known) return asked;
+  const takes = model.known.efforts;
+  if (asked && !takes.includes(asked)) {
+    throw new OptionsError(
+      takes.length ? `${model.id} takes \`effort\` ${takes.join(" or ")}, not ${asked}.` : `${model.id} takes no \`effort\`. Remove it.`,
+    );
+  }
+
+  return asked ?? (takes.includes("medium") ? "medium" : undefined);
+}
+
+export function readOptions(env: Env): Options {
+  const chosen = input(env, "endpoint-url") ? ownEndpoint(env) : hosted(env);
+
+  const asked = input(env, "effort");
+  if (asked !== "" && asked !== "low" && asked !== "medium" && asked !== "high") {
+    throw new OptionsError(`\`effort\` takes low, medium or high. It is "${asked}".`);
   }
 
   // The same format as max-cost in .checklane/review.yml.
@@ -74,9 +147,9 @@ export function readOptions(env: Env): Options {
   }
 
   return {
-    apiKey,
-    model,
-    effort,
+    ...chosen,
+    effort: undefined,
+    asked: asked || undefined,
     paths: patterns(env, "paths"),
     ignore: [...DEFAULT_IGNORE, ...patterns(env, "ignore")],
     instructions: input(env, "instructions"),
