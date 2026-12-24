@@ -1,0 +1,31 @@
+name: Checklane AI Review
+description: Reviews a pull request with your own Anthropic API key. Comments on real defects, never runs the code, never blocks a merge.
+author: Checklane
+branding:
+  icon: check-circle
+  color: blue
+inputs:
+  anthropic-api-key:
+    description: Your Anthropic API key, from a repository secret.
+  model:
+    description: A Claude model, by short name (opus-5.5) or full id (claude-opus-5-5).
+    default: sonnet-5.6
+  effort:
+    description: low, medium or high.
+    default: medium
+  paths:
+    description: Review only if these changed, and look at these. One pattern per line.
+  ignore:
+    description: Files it never comments on, besides lock and generated files. One pattern per line.
+  instructions:
+    description: Extra review instructions, written in place.
+  max-cost:
+    description: The most one review may spend, in US dollars without the $, from 0.01 to 100.
+    default: "1.00"
+  github-token:
+    description: Token that reads the code and posts the review.
+    default: ${{ github.token }}
+runs:
+  using: node24
+  main: dist/main.mjs
+  post: dist/post.mjs
